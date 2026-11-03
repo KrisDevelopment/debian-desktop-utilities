@@ -117,9 +117,18 @@ fi
 read -r -p 'Zero-fill the entire device (slow, leaves no recoverable data)? [y/N]: ' zero_choice || fail 'Could not read zero-fill selection.'
 [[ "$zero_choice" =~ ^[Yy]$ ]] && zero_fill=yes || zero_fill=no
 
+quick_format=no
+if [[ "$filesystem" == ntfs ]]; then
+	read -r -p 'Quick format, skipping the zeroing mkfs.ntfs does by default (faster)? [Y/n]: ' quick_choice || fail 'Could not read quick-format selection.'
+	if [[ ! "$quick_choice" =~ ^[Nn]$ ]]; then
+		quick_format=yes
+		mkfs_arguments+=(-f)
+	fi
+fi
+
 size=$(lsblk -dnro SIZE "$device" | xargs)
 model=$(lsblk -dnro MODEL "$device" | xargs)
-printf '\nTarget: %s\nSize:   %s\nModel:  %s\nFilesystem: %s\nZero-fill: %s\n' "$device" "$size" "${model:-unknown}" "$filesystem" "$zero_fill"
+printf '\nTarget: %s\nSize:   %s\nModel:  %s\nFilesystem: %s\nZero-fill: %s\nQuick format: %s\n' "$device" "$size" "${model:-unknown}" "$filesystem" "$zero_fill" "$quick_format"
 printf 'WARNING: this will erase all data and partitions on the target.\n'
 read -r -p "Type '$base_name' exactly to continue: " confirmation || fail 'Could not read confirmation.'
 [[ "$confirmation" == "$base_name" ]] || { printf 'Cancelled; device was not changed.\n'; exit 0; }
@@ -133,7 +142,7 @@ while IFS= read -r block_device; do
 		[[ -n "$mountpoint" ]] || continue
 		printf '  Unmounting %s from %s\n' "$block_device" "$mountpoint"
 		sudo umount -- "$mountpoint" || fail "Could not unmount $mountpoint. Close applications using it and retry; no formatting was started."
-	done < <(findmnt -rn -S "$block_device" -o TARGET)
+	done < <(lsblk -lnpo MOUNTPOINT "$block_device")
 done < <(lsblk -lnpo NAME "$device")
 
 if [[ "$zero_fill" == yes ]]; then
