@@ -72,42 +72,56 @@ add_to_fstab() {
 	echo "Ownership of the mount point has been set to $username."
 }
 
-# Function to list block devices (not partitions)
+# List removable disks, USB devices, and SD/MMC cards for destructive operations.
 list_devices() {
-	devices=($(sudo lsblk -d -n -o NAME | grep '^sd'))
+	devices=()
 	device_menu=()
 
-	for i in "${!devices[@]}"; do
-		device_name=${devices[$i]}
-		device_info=$(sudo lsblk -d -n -o SIZE,MODEL "/dev/$device_name")
-		device_menu+=("$i" "/dev/$device_name $device_info")
-	done
+	while IFS= read -r device_name; do
+		[[ -n "$device_name" ]] || continue
+		removable=$(lsblk -dnro RM "$device_name" | tr -d '[:space:]')
+		hotplug=$(lsblk -dnro HOTPLUG "$device_name" | tr -d '[:space:]')
+		transport=$(lsblk -dnro TRAN "$device_name" | tr -d '[:space:]')
+		base_name=${device_name##*/}
+		if [[ "$removable" != "1" && "$hotplug" != "1" && "$transport" != "usb" && "$base_name" != mmcblk[0-9]* ]]; then
+			continue
+		fi
+
+		device_size=$(lsblk -dnro SIZE "$device_name" | xargs)
+		device_model=$(lsblk -dnro MODEL "$device_name" | xargs)
+		devices+=("$device_name")
+		device_menu+=("$(( ${#devices[@]} - 1 ))" "$device_name  $device_size  ${device_model:-unknown model}")
+	done < <(lsblk -dpnro NAME,TYPE | awk '$2 == "disk" {print $1}')
+
+	if ((${#devices[@]} == 0)); then
+		echo "No removable USB disks or SD/MMC cards were found."
+		return 1
+	fi
 }
 
 # Function to show a menu of devices
 select_device() {
-	device_selection=$(whiptail --title "Select Device" --menu "Choose a device to view partitions:" 15 60 5 "${device_menu[@]}" 3>&1 1>&2 2>&3)
-
-	if [ $? -eq 0 ]; then
-		device="/dev/${devices[$device_selection]}"
+	if device_selection=$(whiptail --title "Select Device" --menu "Choose removable media to format:" 18 78 8 "${device_menu[@]}" 3>&1 1>&2 2>&3); then
+		if [[ ! "$device_selection" =~ ^[0-9]+$ ]] || ((device_selection >= ${#devices[@]})); then
+			echo "Invalid device selection: $device_selection" >&2
+			return 1
+		fi
+		device=${devices[$device_selection]}
 		echo "Selected device: $device"
 	else
 		echo "Operation cancelled."
-		exit 1
+		return 1
 	fi
 }
 
-format_cfdisk() {
-	# Check if cfdisk is installed
-	if ! command -v sudo cfdisk &>/dev/null; then
-		echo "cfdisk is not installed. Please install it using your package manager."
-		exit 1
+format_device() {
+	local mode=$1
+	local script_path="$script_dir/format-sdcard.sh"
+	if [[ ! -f "$script_path" ]]; then
+		echo "Formatter not found: $script_path" >&2
+		return 1
 	fi
-
-	echo "Runnning cfdisk on $device"
-	echo "WARNING: This will format the disk. All data will be lost."
-	# Run cfdisk to format the disk
-	sudo cfdisk "$device"
+	bash "$script_path" "$device" "$mode"
 }
 
 # DRAW SCRIPT MENU
@@ -178,31 +192,15 @@ select option in "${options[@]}"; do
 		break
 		;;
 	"Format disk or flash")
-		list_devices
-		select_device
-		format_cfdisk
-
-		gparted "$device" || {
-			echo "gparted is not installed. Please install it using your package manager."
-			exit 1
-		}
-
+		if list_devices && select_device; then
+			format_device removable
+		fi
 		break
 		;;
 	"Format SD Card")
-		# run ./wipe-sdcard.sh
-		list_devices
-		select_device
-
-		script_path="$script_dir/format-sdcard.sh"
-
-		if [ -f "$script_path" ]; then
-			bash "$script_path" "$device"
-		else
-			echo "Script not found: $script_path"
-			exit 1
+		if list_devices && select_device; then
+			format_device sd-card
 		fi
-
 		break
 		;;
 	"Show Disk I/O")

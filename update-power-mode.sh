@@ -14,6 +14,29 @@ sleep 1
 battery_path="/sys/class/power_supply/BAT0"
 system_config="/etc/u-power-mode.conf"
 
+uninstall() {
+  echo "Uninstalling update-power-mode service"
+
+  # Stop and disable the service if it is currently registered with systemd.
+  sudo systemctl disable --now update-power-mode.service 2>/dev/null || true
+  sudo update-rc.d -f update-power-mode remove 2>/dev/null || true
+
+  # Remove the udev hook and SysV init script created by the installer.
+  sudo rm -f /etc/udev/rules.d/99-power-mode.rules /etc/init.d/update-power-mode
+
+  echo "Reloading udev rules"
+  sudo udevadm control --reload-rules
+  sudo systemctl daemon-reload
+
+  echo "Done"
+}
+
+# Handle uninstall before checking for a battery, so this works on desktops too.
+if [ "$1" = "-u" ] || [ "$1" = "--uninstall" ]; then
+  uninstall
+  exit $?
+fi
+
 # ensure BAT0 is present
 if [ ! -d $battery_path ]; then
 
@@ -57,6 +80,7 @@ echo "  -s: Force powersave mode"
 echo "  -h: Display this help message"
 echo "  -l: Show current power mode"
 echo "  -i: Install as a service"
+echo "  -u, --uninstall: Remove the installed service and udev rule"
 echo "  -set-config-min-cpu [Mhz]: Set the user-defined minimum CPU frequency to [Mhz] (effective in powersave mode)"
 echo "======================================"
 
