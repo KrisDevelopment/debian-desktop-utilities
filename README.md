@@ -30,3 +30,4 @@ Or if you are doing it through Steam, add that same string in the launch params.
 - *disk-utiles* : Mount, unmount, format.
 - *nvidia.sh* : Nvidia tools.
 - *audo-select-pipewire/pulseaudio* : Select sound driver.
+- *mic-level.sh* : TUI (`--tui`) or GUI (`--gui`) for microphone input level. Uses `wpctl`, so the level is saved in WirePlumber's `default-routes` state and survives a restart. Also lets you pin the default mic, toggle mute, set WirePlumber's startup default for devices with no saved level (writes `~/.config/wireplumber/main.lua.d/41-mic-default.lua`, no root needed), and optionally save the ALSA mixer state (needs root).
