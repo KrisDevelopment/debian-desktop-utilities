@@ -13,6 +13,7 @@ sleep 1
 # Find first available battery
 battery_path="/sys/class/power_supply/BAT0"
 system_config="/etc/u-power-mode.conf"
+script_path=$(realpath $0)
 
 uninstall() {
   echo "Uninstalling update-power-mode service"
@@ -69,149 +70,6 @@ if [ "$1" = "-l" ]; then
 fi
 
 # ========================
-# TUI Interactive Mode
-# ========================
-
-tui_mode() {
-  has_fzf=0
-  command -v fzf >/dev/null 2>&1 && has_fzf=1
-
-  # Get current status
-  refresh_status() {
-    current_governor=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || echo "unknown")
-    current_freq_mhz=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null || echo "0")
-    current_freq_mhz=$((current_freq_mhz / 1000))
-    hardware_limit_max=$(cpufreq-info | grep "hardware limits" | sed -n 's/.*- \([0-9]\+\.[0-9]\+ \(MHz\|GHz\)\).*/\1/p' | head -1)
-    hardware_limit_min=$(cpufreq-info | grep "hardware limits" | sed -n 's/.*hardware limits: \([0-9.]*\) \(GHz\|MHz\).*/\1 \2/p' | head -1)
-    status_header="Current: ${battery_mode} | Governor: ${current_governor} | Freq: ${current_freq_mhz} MHz | Range: ${hardware_limit_min} - ${hardware_limit_max}"
-  }
-
-  # Pick from a list: fzf if available, numbered list otherwise
-  tui_pick() {
-    # $1 = prompt, $2... = options
-    local prompt=$1; shift
-    if [ $has_fzf -eq 1 ]; then
-      printf '%s\n' "$@" | fzf --prompt="$prompt" --height=40% --reverse
-    else
-      local i=1
-      printf '\n%s\n' "$prompt"
-      for opt in "$@"; do
-        printf '  %d) %s\n' "$i" "$opt"
-        i=$((i+1))
-      done
-      printf '> '
-      local n
-      read -r n
-      [ "$n" -ge 1 ] 2>/dev/null && [ "$n" -le "$#" ] || return 1
-      eval "echo \"\${$n}\""
-    fi
-  }
-
-  refresh_status
-
-  while true; do
-    menu_items=(
-      "Performance mode    - Max CPU frequency (-p)"
-      "Powersave mode      - Min CPU frequency (-s)"
-      "Manual frequency    - Pick specific frequency (-m)"
-      "Set min config      - Minimum CPU for powersave mode"
-      "Install service     - Auto-switch on AC/battery changes (-i)"
-      "Uninstall service   - Remove service and udev rules (-u)"
-      "Refresh status      - Reload current status"
-      "Exit                - Quit this menu"
-    )
-
-    if [ $has_fzf -eq 1 ]; then
-      choice=$(printf '%s\n\n%s\n' "$status_header" "$(printf '%s\n' "${menu_items[@]}")" |
-        fzf --ansi --prompt='> ' --height=60% --reverse \
-            --header-lines=2 --color=header:bold:green)
-    else
-      printf '\n%s\n\n' "$status_header"
-      local i=1
-      for item in "${menu_items[@]}"; do
-        printf '  %d) %s\n' "$i" "$item"
-        i=$((i+1))
-      done
-      printf '> '
-      local n
-      read -r n
-      [ "$n" -ge 1 ] 2>/dev/null && [ "$n" -le "${#menu_items[@]}" ] || continue
-      eval "choice=\"\${menu_items[$((n-1))]}\""
-    fi
-
-    action=$(echo "$choice" | awk '{print $1}')
-
-    case "$action" in
-      "Performance")
-        select_performance
-        echo "Press Enter to continue..."
-        read -r
-        ;;
-      "Powersave")
-        select_powersave
-        echo "Press Enter to continue..."
-        read -r
-        ;;
-      "Manual")
-        available_freqs=$(cpufreq-info | grep "available freq steps" | sed 's/.*: //' | tr ',' '\n' | sed 's/^ *//')
-        if [ -z "$available_freqs" ]; then
-          min_mhz=$(parse_frequency_str_to_mhz "$hardware_limit_min")
-          max_mhz=$(parse_frequency_str_to_mhz "$hardware_limit_max")
-          available_freqs=$(seq $min_mhz 100 $max_mhz | awk '{print $1 " MHz"}')
-        fi
-
-        freq_choice=$(tui_pick 'Frequency> ' $available_freqs)
-        if [ -n "$freq_choice" ]; then
-          freq_mhz=$(parse_frequency_str_to_mhz "$freq_choice")
-          if [ "$freq_mhz" -gt 0 ]; then
-            set_governor userspace
-            set_max_scaling_freq "$freq_mhz"
-            echo "Press Enter to continue..."
-            read -r
-          else
-            echo "Error: Invalid frequency selected"
-            sleep 2
-          fi
-        fi
-        ;;
-      "Set")
-        min_mhz=$(parse_frequency_str_to_mhz "$hardware_limit_min")
-        max_mhz=$(parse_frequency_str_to_mhz "$hardware_limit_max")
-        echo "Enter minimum CPU frequency for powersave mode (${min_mhz}-${max_mhz} MHz):"
-        printf '> '
-        read -r user_min
-        if [[ "$user_min" =~ ^[0-9]+$ ]] && [ "$user_min" -ge "$min_mhz" ] && [ "$user_min" -le "$max_mhz" ]; then
-          set_config_min_cpu "$user_min"
-          echo "✓ Set minimum CPU to ${user_min} MHz"
-        else
-          echo "✗ Invalid value"
-        fi
-        echo "Press Enter to continue..."
-        read -r
-        ;;
-      "Install")
-        install
-        ;;
-      "Uninstall")
-        uninstall
-        echo "Press Enter to continue..."
-        read -r
-        ;;
-      "Refresh")
-        refresh_status
-        ;;
-      "Exit"|*)
-        exit 0
-        ;;
-    esac
-  done
-}
-
-if [ "$1" = "-t" ] || [ "$1" = "--tui" ]; then
-  tui_mode
-fi
-
-# ========================
 # Usage: 
 # ========================
 
@@ -231,8 +89,6 @@ echo "======================================"
 if [ "$1" = "-h" ]; then
   exit 0
 fi
-
-script_path=$(realpath $0)
 
 # ========================
 # Install as a service
@@ -350,15 +206,30 @@ if ! dpkg -s cpufrequtils > /dev/null 2>&1; then
   sudo apt-get install cpufrequtils -y
 fi
 
-# Assert that we have powersave and performance governors
-if ! cpufreq-info | grep "powersave" > /dev/null 2>&1; then
-  echo "Error: powersave governor not found"
-  exit 1
-fi
+# Not all kernels expose powersave/schedutil. Detect what's actually available
+# and fall back to the closest governor instead of aborting.
+available_governors=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_available_governors 2>/dev/null)
 
-if ! cpufreq-info | grep "performance" > /dev/null 2>&1; then
-  echo "Error: performance governor not found"
-  exit 1
+pick_governor() {
+  # $1 = desired mode: "performance" or "powersave"
+  # Echo the best available governor for that mode.
+  if [ "$1" = "performance" ]; then
+    for g in performance schedutil userspace; do
+      echo "$available_governors" | grep -qw "$g" && { echo "$g"; return 0; }
+    done
+  else
+    for g in powersave schedutil userspace; do
+      echo "$available_governors" | grep -qw "$g" && { echo "$g"; return 0; }
+    done
+  fi
+  echo "userspace"
+}
+
+if ! echo "$available_governors" | grep -qw "powersave"; then
+  echo "Note: powersave governor not available on this CPU; powersave mode will use schedutil instead."
+fi
+if ! echo "$available_governors" | grep -qw "performance"; then
+  echo "Note: performance governor not available on this CPU; performance mode will use schedutil instead."
 fi
 
 
@@ -373,25 +244,31 @@ fi
 set_governor() {
   governor=$1
   echo "Setting CPU governor to $governor"
-  sudo cpufreq-set -r -g $governor
+  sudo cpufreq-set -r -g "$governor" 2>/dev/null || true
 
-  # if the governor is not set (cat /sys/devices/system/cpu/cpufreq/policy*/scaling_governor), set them manually
-  governors=$(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_governor | uniq)
-  if [ "$governors" != "$governor" ]; then
-    echo "Error: Failed to set CPU governor to $governor. Attempting to force set the governor."
-    echo $governor | sudo tee /sys/devices/system/cpu/cpufreq/policy*/scaling_governor
-  fi
+  # Verify each policy actually switched; a single straggler (e.g. a slow
+  # policy or a governor the driver only applies lazily) is not a failure.
+  local i g all_set
+  for i in 1 2 3; do
+    all_set=1
+    for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+      [ "$(cat "$g" 2>/dev/null)" = "$governor" ] || { all_set=0; break; }
+    done
+    [ $all_set -eq 1 ] && return 0
+    sleep 0.2
+  done
+
+  # Fall back to writing the governor directly for any policy that still
+  # does not match. This is a normal path on some intel_cpufreq systems.
+  echo "$governor" | sudo tee /sys/devices/system/cpu/cpufreq/policy*/scaling_governor >/dev/null
 }
 
 is_governor_equal() {
   governor=$1
-  current_governor=$(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_governor | uniq)
-  
-  if [ "$current_governor" = "$governor" ]; then
-    return 1
-  else
-    return 0
-  fi
+  for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+    [ "$(cat "$g" 2>/dev/null)" != "$governor" ] && return 0
+  done
+  return 1
 }
 
 set_max_scaling_freq () {
@@ -456,7 +333,7 @@ select_performance() {
   set_max_scaling_freq "$mhz"
 
   echo "Restoring CPU governor to performance"
-  set_governor performance
+  set_governor "$(pick_governor performance)"
 }
 
 
@@ -498,8 +375,148 @@ select_powersave() {
 
   # Set the CPU governor to powersave
   echo "Setting CPU governor to powersave"
-  set_governor powersave
+  set_governor "$(pick_governor powersave)"
 }
+
+# ========================
+# TUI Interactive Mode
+# ========================
+
+tui_mode() {
+  has_fzf=0
+  command -v fzf >/dev/null 2>&1 && has_fzf=1
+
+  refresh_status() {
+    current_governor=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || echo "unknown")
+    current_freq_mhz=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null || echo "0")
+    current_freq_mhz=$((current_freq_mhz / 1000))
+    hardware_limit_max=$(cpufreq-info | grep "hardware limits" | sed -n 's/.*- \([0-9]\+\.[0-9]\+ \(MHz\|GHz\)\).*/\1/p' | head -1)
+    hardware_limit_min=$(cpufreq-info | grep "hardware limits" | sed -n 's/.*hardware limits: \([0-9.]*\) \(GHz\|MHz\).*/\1 \2/p' | head -1)
+    status_header="Current: ${battery_mode} | Governor: ${current_governor} | Freq: ${current_freq_mhz} MHz | Range: ${hardware_limit_min} - ${hardware_limit_max}"
+  }
+
+  tui_pick() {
+    local prompt=$1; shift
+    if [ $has_fzf -eq 1 ]; then
+      printf '%s\n' "$@" | fzf --prompt="$prompt" --height=40% --reverse
+    else
+      local i=1
+      printf '\n%s\n' "$prompt"
+      for opt in "$@"; do
+        printf '  %d) %s\n' "$i" "$opt"
+        i=$((i+1))
+      done
+      printf '> '
+      local n
+      read -r n
+      [ "$n" -ge 1 ] 2>/dev/null && [ "$n" -le "$#" ] || return 1
+      eval "echo \"\${$n}\""
+    fi
+  }
+
+  while true; do
+    refresh_status
+
+    menu_items=(
+      "Performance mode    - Max CPU frequency (-p)"
+      "Powersave mode      - Min CPU frequency (-s)"
+      "Manual frequency    - Pick specific frequency (-m)"
+      "Set min config      - Minimum CPU for powersave mode"
+      "Install service     - Auto-switch on AC/battery changes (-i)"
+      "Uninstall service   - Remove service and udev rules (-u)"
+      "Refresh status      - Reload current status"
+      "Exit                - Quit this menu"
+    )
+
+    if [ $has_fzf -eq 1 ]; then
+      choice=$(printf '%s\n\n%s\n' "$status_header" "$(printf '%s\n' "${menu_items[@]}")" |
+        fzf --ansi --prompt='> ' --height=60% --reverse \
+            --header-lines=2 --color=header:bold:green)
+    else
+      printf '\n%s\n\n' "$status_header"
+      local i=1
+      for item in "${menu_items[@]}"; do
+        printf '  %d) %s\n' "$i" "$item"
+        i=$((i+1))
+      done
+      printf '> '
+      local n
+      read -r n
+      [ "$n" -ge 1 ] 2>/dev/null && [ "$n" -le "${#menu_items[@]}" ] || continue
+      eval "choice=\"\${menu_items[$((n-1))]}\""
+    fi
+
+    action=$(echo "$choice" | awk '{print $1}')
+
+    case "$action" in
+      "Performance")
+        select_performance
+        echo "Press Enter to continue..."
+        read -r
+        ;;
+      "Powersave")
+        select_powersave
+        echo "Press Enter to continue..."
+        read -r
+        ;;
+      "Manual")
+        available_freqs=$(cpufreq-info | grep "available freq steps" | sed 's/.*: //' | tr ',' '\n' | sed 's/^ *//')
+        if [ -z "$available_freqs" ]; then
+          min_mhz=$(parse_frequency_str_to_mhz "$hardware_limit_min")
+          max_mhz=$(parse_frequency_str_to_mhz "$hardware_limit_max")
+          available_freqs=$(seq $min_mhz 100 $max_mhz | awk '{print $1 " MHz"}')
+        fi
+
+        freq_choice=$(tui_pick 'Frequency> ' $available_freqs)
+        if [ -n "$freq_choice" ]; then
+          freq_mhz=$(parse_frequency_str_to_mhz "$freq_choice")
+          if [ "$freq_mhz" -gt 0 ]; then
+            set_governor userspace
+            set_max_scaling_freq "$freq_mhz"
+            echo "Press Enter to continue..."
+            read -r
+          else
+            echo "Error: Invalid frequency selected"
+            sleep 2
+          fi
+        fi
+        ;;
+      "Set")
+        min_mhz=$(parse_frequency_str_to_mhz "$hardware_limit_min")
+        max_mhz=$(parse_frequency_str_to_mhz "$hardware_limit_max")
+        echo "Enter minimum CPU frequency for powersave mode (${min_mhz}-${max_mhz} MHz):"
+        printf '> '
+        read -r user_min
+        if [[ "$user_min" =~ ^[0-9]+$ ]] && [ "$user_min" -ge "$min_mhz" ] && [ "$user_min" -le "$max_mhz" ]; then
+          set_config_min_cpu "$user_min"
+          echo "✓ Set minimum CPU to ${user_min} MHz"
+        else
+          echo "✗ Invalid value"
+        fi
+        echo "Press Enter to continue..."
+        read -r
+        ;;
+      "Install")
+        install
+        ;;
+      "Uninstall")
+        uninstall
+        echo "Press Enter to continue..."
+        read -r
+        ;;
+      "Refresh")
+        refresh_status
+        ;;
+      "Exit"|*)
+        exit 0
+        ;;
+    esac
+  done
+}
+
+if [ "$1" = "-t" ] || [ "$1" = "--tui" ]; then
+  tui_mode
+fi
 
 if [ $set_frequency -ne 0 ]; then
   # select userspace governor
