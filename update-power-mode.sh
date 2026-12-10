@@ -378,6 +378,37 @@ select_powersave() {
   set_governor "$(pick_governor powersave)"
 }
 
+select_auto() {
+  echo "Automatically setting CPU governor based on power mode"
+
+  if [ "$battery_mode" = "Discharging" ]; then
+    # Set the CPU governor to powersave
+    echo "Battery mode detected - Setting CPU governor to powersave"
+    select_powersave
+  else
+    # Set the CPU governor to performance
+
+    # if interactive shell, and userspace governor is selected, then ask for confirmation, otherwise abort
+    if ! is_governor_equal userspace; then
+      if [ $is_interactive_shell -eq 1 ]; then
+        # interactive shell
+        echo "Warning: The script is about to unset the current CPU 'userspace' governor. This may cause the CPU to run at the maximum frequency. Continue? [y/n]"
+        read -r response
+        if [ "$response" != "y" ]; then
+          echo "Aborted"
+          exit 0
+        fi
+      else
+        echo "Warning: The CPU governor is set to 'userspace'. Aborting."
+        exit 0
+      fi
+    fi
+
+    echo "AC power detected - Setting CPU governor to performance"
+    select_performance
+  fi
+}
+
 # ========================
 # TUI Interactive Mode
 # ========================
@@ -388,11 +419,26 @@ tui_mode() {
 
   refresh_status() {
     current_governor=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || echo "unknown")
-    current_freq_mhz=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null || echo "0")
-    current_freq_mhz=$((current_freq_mhz / 1000))
+
+    # Cores can have different configured max frequencies; show the min-max
+    # of the actual cap (scaling_max_freq), not the noisy instantaneous value.
+    local freqs freq_min freq_max
+    freqs=$(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq 2>/dev/null | awk '{print int($1/1000)}')
+    if [ -n "$freqs" ]; then
+      freq_min=$(echo "$freqs" | sort -n | head -1)
+      freq_max=$(echo "$freqs" | sort -n | tail -1)
+      if [ "$freq_min" = "$freq_max" ]; then
+        current_freq="${freq_min} MHz"
+      else
+        current_freq="${freq_min}-${freq_max} MHz"
+      fi
+    else
+      current_freq="unknown"
+    fi
+
     hardware_limit_max=$(cpufreq-info | grep "hardware limits" | sed -n 's/.*- \([0-9]\+\.[0-9]\+ \(MHz\|GHz\)\).*/\1/p' | head -1)
     hardware_limit_min=$(cpufreq-info | grep "hardware limits" | sed -n 's/.*hardware limits: \([0-9.]*\) \(GHz\|MHz\).*/\1 \2/p' | head -1)
-    status_header="Current: ${battery_mode} | Governor: ${current_governor} | Freq: ${current_freq_mhz} MHz | Range: ${hardware_limit_min} - ${hardware_limit_max}"
+    status_header="Current: ${battery_mode} | Governor: ${current_governor} | Freq: ${current_freq} | Range: ${hardware_limit_min} - ${hardware_limit_max}"
   }
 
   tui_pick() {
@@ -418,14 +464,15 @@ tui_mode() {
     refresh_status
 
     menu_items=(
-      "Performance mode    - Max CPU frequency (-p)"
-      "Powersave mode      - Min CPU frequency (-s)"
-      "Manual frequency    - Pick specific frequency (-m)"
-      "Set min config      - Minimum CPU for powersave mode"
-      "Install service     - Auto-switch on AC/battery changes (-i)"
-      "Uninstall service   - Remove service and udev rules (-u)"
-      "Refresh status      - Reload current status"
-      "Exit                - Quit this menu"
+      "Auto                 - Pick based on AC/battery"
+      "Performance mode     - Max CPU frequency (-p)"
+      "Powersave mode       - Min CPU frequency (-s)"
+      "Manual frequency     - Pick specific frequency (-m)"
+      "Set min config       - Minimum CPU for powersave mode"
+      "Install service      - Auto-switch on AC/battery changes (-i)"
+      "Uninstall service    - Remove service and udev rules (-u)"
+      "Refresh status       - Reload current status"
+      "Exit                 - Quit this menu"
     )
 
     if [ $has_fzf -eq 1 ]; then
@@ -449,6 +496,11 @@ tui_mode() {
     action=$(echo "$choice" | awk '{print $1}')
 
     case "$action" in
+      "Auto")
+        select_auto
+        echo "Press Enter to continue..."
+        read -r
+        ;;
       "Performance")
         select_performance
         echo "Press Enter to continue..."
@@ -537,36 +589,7 @@ elif [ $forced_powersave -eq 1 ]; then
   echo "Forcing powersave mode"
   select_powersave
 else
-  echo "Automatically setting CPU governor based on power mode"
-
-  if [ "$battery_mode" = "Discharging" ]; then
-    # Set the CPU governor to powersave
-    echo "Battery mode detected - Setting CPU governor to powersave"
-
-    select_powersave
-
-  else
-    # Set the CPU governor to performance
-
-    # if interactive shell, and userspace governor is selected, then ask for confirmation, otherwise abort
-    if ! is_governor_equal userspace; then
-      if [ $is_interactive_shell -eq 1 ]; then
-        # interactive shell
-        echo "Warning: The script is about to unset the current CPU 'userspace' governor. This may cause the CPU to run at the maximum frequency. Continue? [y/n]"
-        read -r response
-        if [ "$response" != "y" ]; then
-          echo "Aborted"
-          exit 0
-        fi
-      else
-        echo "Warning: The CPU governor is set to 'userspace'. Aborting."
-        exit 0
-      fi
-    fi
-
-    echo "AC power detected - Setting CPU governor to performance"
-    select_performance
-  fi
+  select_auto
 fi
 
 # print current governor (collapse repeated output)
